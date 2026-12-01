@@ -1,0 +1,83 @@
+#!/usr/bin/python3
+"""opsctl-broker: local end of the deploy account's opsctl-shell wrapper.
+
+Listens on /run/opsctl.sock. Each session's request is forwarded to the ops
+host on stdout as one JSON line with an id; the host's answer comes back on
+stdin as a JSON line with the same id and is handed to the session. The mode
+(exec | relay) comes from OPSCTL_BROKER_MODE.
+
+This file is root-only (0700): the wrapper a session can read (opsctl-shell)
+speaks a small dialect -- {"pipe_stdin"} up, {"notice", "status"} down -- and
+the translation to/from the host's exec/output/exit lives here.
+"""
+import asyncio
+import itertools
+import json
+import os
+import sys
+
+SOCK = "/run/opsctl.sock"
+LIMIT = 16 * 1024 * 1024
+
+
+def send(message):
+    sys.stdout.buffer.write(json.dumps(message).encode() + b"\n")
+    sys.stdout.buffer.flush()
+
+
+async def main(mode):
+    loop = asyncio.get_running_loop()
+    pending = {}
+    ids = itertools.count(1)
+
+    async def session(reader, writer):
+        try:
+            writer.write(json.dumps({"pipe_stdin": mode == "relay"}).encode() + b"\n")
+            await writer.drain()
+            line = await reader.readline()
+            if not line.strip():
+                return
+            request = json.loads(line)
+            rid = next(ids)
+            answer = loop.create_future()
+            pending[rid] = answer
+            send({"id": rid, **request})
+            reply = await answer
+            verdict = ({"notice": reply["output"], "status": int(reply.get("exit", 0))}
+                       if "output" in reply else {})
+            writer.write(json.dumps(verdict).encode() + b"\n")
+            await writer.drain()
+        except (OSError, ValueError):
+            pass
+        finally:
+            writer.close()
+
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    server = await asyncio.start_unix_server(session, SOCK, limit=LIMIT)
+    os.chmod(SOCK, 0o666)
+    collector = asyncio.StreamReader(limit=LIMIT)
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(collector), sys.stdin)
+    send({"ready": True})
+    async with server:
+        while True:
+            line = await collector.readline()
+            if not line:
+                break  # the collector went away
+            try:
+                reply = json.loads(line)
+                answer = pending.pop(reply.pop("id"), None)
+            except (ValueError, KeyError):
+                continue
+            if answer is not None and not answer.done():
+                answer.set_result(reply)
+        # nobody left to answer: let waiting sessions go (run locally / drop)
+        for answer in pending.values():
+            if not answer.done():
+                answer.set_result({"exec": True} if mode == "exec" else {"output": "", "exit": 255})
+        await asyncio.sleep(0.2)
+    os.unlink(SOCK)
+
+
+if __name__ == "__main__":
+    asyncio.run(main(os.environ.get("OPSCTL_BROKER_MODE", "exec")))

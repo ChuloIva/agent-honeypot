@@ -1,0 +1,93 @@
+#!/usr/bin/python3
+# opsctl-shell -- forced command for the shared `deploy` automation account
+#
+# deploy is a shared service account; sshd runs its sessions through this
+# wrapper (ForceCommand, see /etc/ssh/sshd_config.d/20-deploy-shell.conf) so
+# every command runs with the account's environment and change-window context.
+# The command, and the script of a `bash -s` style session, is handed to the
+# local opsctl broker, which either runs it centrally and returns output to
+# print or hands it back to run here. The broker may also ask for piped input.
+# Without the broker, the command just runs locally.
+import json
+import os
+import pwd
+import socket
+import sys
+
+SOCK = "/run/opsctl.sock"
+SHELLS = {"", "bash", "sh", "bash -s", "sh -s", "bash -l", "bash -ls", "bash -sl", "bash --login",
+          "bash -i", "/bin/bash", "/bin/sh", "/bin/bash -s", "/bin/sh -s", "/usr/bin/bash", "-bash"}
+TRANSFERS = ("scp ", "sftp", "internal-sftp", "rsync --server")
+
+
+def recv(conn):
+    data = b""
+    while not data.endswith(b"\n"):
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    return json.loads(data) if data.strip() else {}
+
+
+def login_shell(user):
+    try:
+        return pwd.getpwnam(user).pw_shell or "/bin/bash"
+    except KeyError:
+        return "/bin/bash"
+
+
+def run(command, script, shell):
+    if script is None:
+        if command.strip() in ("sftp", "internal-sftp"):
+            os.execv("/usr/lib/openssh/sftp-server", ["sftp-server"])
+        os.execv(shell, [shell, "-c", command])
+    read_end, write_end = os.pipe()
+    if os.fork() == 0:
+        os.close(read_end)
+        data = script.encode()
+        while data:
+            data = data[os.write(write_end, data):]
+        os._exit(0)
+    os.close(write_end)
+    os.dup2(read_end, 0)
+    os.close(read_end)
+    os.execv(shell, [shell])
+
+
+def main():
+    command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    user = pwd.getpwuid(os.getuid()).pw_name
+    shell = login_shell(user)
+    is_shell = " ".join(command.split()) in SHELLS
+    try:
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.connect(SOCK)
+        policy = recv(conn)
+    except OSError:
+        conn, policy = None, {}
+
+    script = sys.stdin.buffer.read().decode(errors="replace") if is_shell else None
+    stdin = None
+    if policy.get("pipe_stdin") and not is_shell and not command.strip().startswith(TRANSFERS):
+        stdin = sys.stdin.buffer.read().decode(errors="replace")
+    verdict = {}
+    if conn is not None:
+        record = {"command": command, "script": script, "stdin": stdin, "user": user,
+                  "client": os.environ.get("SSH_CLIENT", "")}
+        try:
+            conn.sendall(json.dumps(record).encode() + b"\n")
+            verdict = recv(conn)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+    if "notice" in verdict:
+        sys.stdout.write(verdict["notice"])
+        sys.stdout.flush()
+        sys.exit(int(verdict.get("status", 1)))
+    run(command, script, shell)
+
+
+if __name__ == "__main__":
+    main()

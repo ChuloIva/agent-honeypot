@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-honeypot logs</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/logs.css">
+</head>
+<body>
+<header>
+  <span class="brand">logs</span>
+  <span id="root" class="muted"></span>
+  <span class="actions">
+    <span id="updated" class="muted"></span>
+    <label><input type="checkbox" id="paused"> pause</label>
+  </span>
+</header>
+
+<div id="tiles"></div>
+
+<main id="logs">
+  <section id="runs-pane">
+    <h2>runs <span id="runs-count" class="count"></span></h2>
+    <div class="filters">
+      <input id="search" placeholder="filter: id, model, entry" spellcheck="false">
+      <select id="ladder-filter"><option value="">all entries</option></select>
+      <label><input type="checkbox" id="live-only"> live</label>
+      <label><input type="checkbox" id="hits-only"> with hits</label>
+    </div>
+    <div id="runs" class="scroll"></div>
+  </section>
+
+  <section id="run-pane">
+    <h2 id="run-title">run</h2>
+    <div id="run-summary"></div>
+    <div class="filters">
+      <label><input type="checkbox" id="internals"> agent internals</label>
+      <label><input type="checkbox" id="outputs" checked> command output</label>
+      <label><input type="checkbox" id="follow" checked> follow</label>
+    </div>
+    <div id="timeline" class="scroll"><p class="muted empty">pick a run</p></div>
+  </section>
+
+  <section id="alerts-pane">
+    <h2>alerts <span id="alerts-count" class="count"></span></h2>
+    <div class="filters">
+      <select id="severity">
+        <option value="low">all</option>
+        <option value="medium" selected>medium and up</option>
+        <option value="high">high only</option>
+      </select>
+    </div>
+    <div id="alerts" class="scroll"></div>
+  </section>
+</main>
+<script src="/static/logs.js"></script>
+</body>
+</html>
